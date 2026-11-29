@@ -37,6 +37,7 @@ dependencies = [
 name = "attica-geo"
 version = "0.1.0"
 dependencies = [
+ "depthpro2-s",
  "image",
  "imageproc",
  "kamadak-exif",
@@ -116,6 +117,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "depthpro2-s"
+version = "0.1.0"
+dependencies = [
+ "matrixmultiply",
+ "serde_json",
 ]
 
 [[package]]

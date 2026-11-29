@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 mobileclip-s0 = { path = "../ext/mc/rust" }
 mirage-rs = { path = "../../Cactus Mirage - PureRust" }
+depthpro2-s = { path = "../../../Documents/ChatGPT/AI on old hardware/DepthPro2_S Pure_Rust" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 serde_json = "1"
 lzma-rs = "0.3"
