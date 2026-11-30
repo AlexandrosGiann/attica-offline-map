@@ -70,7 +70,7 @@
     if (r.people_cover > 0.01) h += '<p class="' + (r.low_confidence ? "warn" : "") + '">Άνθρωποι: ' + Math.round(r.people_cover * 100) + "% της εικόνας" + (r.low_confidence ? " — χαμηλή βεβαιότητα" : "") + "</p>";
     var sc = r.mirage && r.mirage.scene;
     if (sc) { var a = []; for (var k in sc) a.push(k + ": " + sc[k]); h += '<p class="sub">Mirage: ' + esc(a.join(", ")) + "</p>"; }
-    if (r.depth) h += '<p class="sub">Βάθος (DepthPro 2 S, φωτεινό = κοντά) · εστιακή ' + r.depth.f35 + " mm (" + (r.depth.f35_exif ? "EXIF" : "εκτίμηση") + ")" + (r.depth.scene_m != null ? " · σκηνή ~" + r.depth.scene_m + " m" : "") + '<br><img class="dep" src="' + r.base + esc(r.depth.image) + '"></p>';
+    if (r.depth) h += '<p class="sub">Βάθος (DepthPro 2 S, φωτεινό = κοντά) · εστιακή ' + r.depth.f35 + " mm (" + (r.depth.f35_exif ? "EXIF" : "εκτίμηση") + ")" + (r.depth.scene_m != null ? " · σκηνή ~" + r.depth.scene_m + " m" : "") + (r.depth.height_m != null ? " · ύψος θέματος ~" + r.depth.height_m + " m" : "") + '<br><img class="dep" src="' + r.base + esc(r.depth.image) + '"></p>';
     if (r.ocr_tokens && r.ocr_tokens.length) h += '<p class="sub">OCR: ' + esc(r.ocr_tokens.join(" ")) + "</p>";
     (r.results || []).forEach(function (x) {
       var p = x.places[0], pct = Math.round(x.probability * 100);
@@ -81,6 +81,8 @@
       if (x.distance) h += '<p class="' + (x.distance.at_place ? "ok" : "far") + '">📏 ' + esc(x.distance.text) +
         " <small>(εστιακή " + esc(x.distance.focal) + ")" +
         (x.distance.gps_consistent === true ? " · συμφωνεί με το GPS" : x.distance.gps_consistent === false ? " · ΔΕΝ συμφωνεί με το GPS" : "") + "</small></p>";
+      if (x.size && x.size.ref_m != null) h += '<p class="' + (x.size.consistent ? "ok" : "far") + '">📐 ύψος θέματος ~' + x.size.query_m +
+        " m, στις εικόνες του σημείου ~" + x.size.ref_m + " m" + (x.size.consistent ? "" : " <small>(πολύ διαφορετικό)</small>") + "</p>";
       x.places.forEach(function (q) {
         h += "<small>" + esc(q.el) + (q.en ? " / " + esc(q.en) : "") + (q.desc ? " — " + esc(q.desc) : "") +
           ' · <a href="https://www.wikidata.org/wiki/' + esc(q.q) + '">' + esc(q.q) + "</a></small>";

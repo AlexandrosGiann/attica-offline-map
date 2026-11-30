@@ -1,6 +1,6 @@
 """build/wd (manifest + raw + feat) -> attica_geo.pack
 Μορφή: b"AGEO1\\n" + u32 μήκος header + header JSON {"sections": {όνομα: [offset, μήκος]}} + ενότητες:
-  meta  xz JSON (αντικείμενα Wikidata, εικόνες, ετικέτες, OCR)
+  meta  xz JSON (αντικείμενα Wikidata, εικόνες, ετικέτες, OCR, ύψος θέματος)
   emb   int8 [κομμάτια][512]  (κάθε γραμμή με δική της κλίμακα)
   scale f32  [κομμάτια]
   cptr  u32  [εικόνες+1]  κομμάτια ανά εικόνα
@@ -30,6 +30,9 @@ def main(side=384, quality=60, out=os.environ.get("GEO_OUT", "attica_geo.pack"))
     hpos = {h: i for i, h in enumerate(hashes)}
     emb = np.fromfile(os.path.join(FEAT, "emb.f32"), np.float32).reshape(-1, 512)
     assert emb.shape[0] == cptr[-1]
+    # ύψος θέματος (m) από το DepthPro 2 S (geo_sizes.py)
+    sp = os.path.join(FEAT, "sizes.json")
+    sizes = json.load(open(sp, encoding="utf-8")) if os.path.isfile(sp) else {}
     ocr = {}
     p = os.path.join(FEAT, "ocr.jsonl")
     if os.path.isfile(p):
@@ -74,7 +77,7 @@ def main(side=384, quality=60, out=os.environ.get("GEO_OUT", "attica_geo.pack"))
         iptr.append(iptr[-1] + len(blobs[-1]))
         px_raw += im.width * im.height * 3
         images.append({"items": img_items[i], "file": files[h], "w": im.width, "h": im.height,
-                       "tags": [lab[t] for t in tags[i]], "ocr": ocr.get(h, "")})
+                       "tags": [lab[t] for t in tags[i]], "ocr": ocr.get(h, ""), "h": sizes.get(h)})
     stats = {"images": len(hashes), "items": len(items), "crops": int(cptr[-1]), "side": side, "webp_q": quality,
              "pixels_decoded_MB": round(px_raw / 1e6, 2), "source_jpeg_MB": round(src_bytes / 1e6, 2),
              "int8_cos_min": round(float(cos.min()), 6)}

@@ -90,7 +90,7 @@ impl Args {
         let mut i = 0;
         while i < v.len() {
             let s = &v[i];
-            if ["--pack", "--out", "--top", "--clip", "--mirage", "--threads", "--depth", "--f35", "--side"].contains(&s.as_str()) && i + 1 < v.len() {
+            if ["--pack", "--out", "--top", "--clip", "--mirage", "--threads", "--depth", "--f35", "--side", "--size-w", "--size-t", "--f35map"].contains(&s.as_str()) && i + 1 < v.len() {
                 a.kv.insert(s.clone(), v[i + 1].clone());
                 i += 2;
             } else if s.starts_with("--") {
@@ -490,6 +490,7 @@ fn cmd_query(args: &Args) -> R<()> {
     };
     let t_depth = t5.elapsed();
     let scene_d = depth.as_ref().and_then(|d| d.scene(Some(&mask)));
+    let q_h = depth.as_ref().and_then(|d| d.height(Some(&mask)));
     let items = pack.meta["items"].as_array().ok_or("meta.items")?.clone();
     let images = pack.meta["images"].as_array().ok_or("meta.images")?.clone();
 
@@ -526,6 +527,28 @@ fn cmd_query(args: &Args) -> R<()> {
             if sim[i] > item_score[k] {
                 item_score[k] = sim[i];
                 item_best[k] = i;
+            }
+        }
+    }
+    // ύψος θέματος: διάμεσος των εικόνων αναφοράς κάθε αντικειμένου, ποινή όταν διαφέρει πάνω από x SIZE_T
+    let mut item_hs: Vec<Vec<f32>> = vec![vec![]; items.len()];
+    for im in &images {
+        if let Some(hm) = im["h"].as_f64() {
+            for it in im["items"].as_array().into_iter().flatten() {
+                item_hs[it.as_u64().unwrap_or(0) as usize].push(hm as f32);
+            }
+        }
+    }
+    let item_h: Vec<Option<f32>> = item_hs.into_iter().map(|mut v| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        (!v.is_empty()).then(|| v[v.len() / 2])
+    }).collect();
+    let size_w: f32 = args.opt("--size-w").map(|s| s.parse()).transpose()?.unwrap_or(SIZE_W);
+    let size_t: f32 = args.opt("--size-t").map(|s| s.parse()).transpose()?.unwrap_or(SIZE_T);
+    if let Some(qh) = q_h {
+        for k in 0..items.len() {
+            if let (Some(rh), true) = (item_h[k], item_best[k] != usize::MAX) {
+                item_score[k] -= size_w * ((qh / rh).ln().abs() - size_t.ln()).max(0.0);
             }
         }
     }
@@ -597,8 +620,13 @@ fn cmd_query(args: &Args) -> R<()> {
             let area = is_area(s(&items[p.items[0]]["desc"]));
             Some(distance_json(scene_d?, area, d.f_exif, gps.map(|(la, lo)| haversine(la, lo, p.lat, p.lon))))
         });
+        let size = q_h.map(|qh| {
+            let rh = item_h[p.items[0]];
+            json!({"query_m": round_h(qh), "ref_m": rh.map(round_h),
+                   "consistent": rh.map(|rh| (qh / rh).ln().abs() <= size_t.ln())})
+        });
         res.push(json!({"rank": r + 1, "lat": p.lat, "lon": p.lon,
-            "score": r3(p.score), "distance": dist,
+            "score": r3(p.score), "distance": dist, "size": size,
             "probability": r3(((p.score - mx) / temp).exp() / z),
             "gps_distance_m": gps.map(|(la, lo)| haversine(la, lo, p.lat, p.lon).round()),
             "places": names, "images": ims}));
@@ -606,7 +634,7 @@ fn cmd_query(args: &Args) -> R<()> {
     if let Some(d) = &depth {
         d.png().save(out.join("depth.png"))?;
     }
-    let depth_info = depth.as_ref().map(|d| json!({"f35": d.f35, "f35_exif": d.f_exif, "scene_m": scene_d.map(|x| x.round()),
+    let depth_info = depth.as_ref().map(|d| json!({"f35": d.f35, "f35_exif": d.f_exif, "scene_m": scene_d.map(|x| x.round()), "height_m": q_h.map(round_h),
                                                      "sky": r3(d.sky()), "image": "depth.png"}));
     let timing = json!({"pack_load_ms": t_pack.as_millis(), "clip_ms": t_clip.as_millis(), "depth_ms": t_depth.as_millis(),
                         "mirage_ms": t_mir.as_millis(), "verify_ms": t_verify.as_millis(),
@@ -641,6 +669,10 @@ fn cmd_query(args: &Args) -> R<()> {
         println!();
         if r["distance"].is_object() {
             println!("     📏 {}", s(&r["distance"]["text"]));
+        }
+        if let (Some(q), Some(rf)) = (r["size"]["query_m"].as_f64(), r["size"]["ref_m"].as_f64()) {
+            println!("     📐 ύψος θέματος ~{q} m, στις εικόνες του σημείου ~{rf} m{}",
+                     if r["size"]["consistent"].as_bool() == Some(false) { " (πολύ διαφορετικό)" } else { "" });
         }
     }
     println!("χρόνοι: πακέτο {} ms, Mirage {} ms, MobileCLIP {} ms ({} κομμάτια), επαλήθευση {} ms, βάθος {} ms, αναζήτηση {} ms -> {}",
@@ -1001,6 +1033,46 @@ impl Depth {
         v.sort_by(|a, b| a.total_cmp(b));
         Some(v[v.len() * 95 / 100])
     }
+    /// Ύψος θέματος (m): βάθος θέματος = διάμεσος στο κεντρικό κουτί (χωρίς ουρανό/ανθρώπους), θέμα = pixels
+    /// με βάθος μέσα σε x/÷2,2 από αυτό, ύψος = κατακόρυφο εύρος (p2-p98) x βάθος / εστιακή σε px.
+    /// Μετρήθηκε σε 77 εικόνες 33 σημείων με ύψος στο Wikidata (0,25-200 m): μέσα σε x2 στο 61%,
+    /// διάμεσο σφάλμα x1,7, συσχέτιση log 0,73 (geo_sizeeval.py). Δεν εξαρτάται από την εστιακή: το βάθος
+    /// είναι ανάλογο του k και το ύψος διαιρεί με αυτό.
+    fn height(&self, mask: Option<&Mask>) -> Option<f32> {
+        let masked = |x: usize, y: usize| mask.is_some_and(|mk| {
+            let (mx, my) = ((x * mk.w as usize / self.w) as u32, (y * mk.h as usize / self.h) as u32);
+            mk.at(mx.min(mk.w - 1), my.min(mk.h - 1))
+        });
+        let mut c = vec![];
+        for y in self.h / 5..self.h * 4 / 5 {
+            for x in self.w * 3 / 10..self.w * 7 / 10 {
+                let d = self.m(self.inv[y * self.w + x]);
+                if d < MAX_D * 0.9 && !masked(x, y) {
+                    c.push(d);
+                }
+            }
+        }
+        if c.len() < 20 {
+            return None;
+        }
+        c.sort_by(|a, b| a.total_cmp(b));
+        let ds = c[c.len() / 2];
+        let mut ys = vec![];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let d = self.m(self.inv[y * self.w + x]);
+                if d < MAX_D * 0.9 && (d / ds).ln().abs() < 2.2f32.ln() && !masked(x, y) {
+                    ys.push(y);
+                }
+            }
+        }
+        if ys.len() < 50 {
+            return None;
+        }
+        ys.sort_unstable();
+        let ext = (ys[ys.len() * 98 / 100] - ys[ys.len() * 2 / 100]) as f32;
+        Some(ext * ds / (self.k * self.w as f32))
+    }
     /// Ποσοστό ουρανού / άπειρου βάθους.
     fn sky(&self) -> f32 {
         self.inv.iter().filter(|&&i| self.m(i) >= MAX_D * 0.9).count() as f32 / self.inv.len() as f32
@@ -1021,6 +1093,17 @@ impl Depth {
 /// με εστιακή από τα EXIF το δηλωμένο εύρος ήταν σωστό σε 31/50: μακρινές 8/11, μεσαίες 4/7, κοντινές 19/32
 /// (κτίρια/μνημεία 12/18). Χωρίς εστιακή (26 mm) 27/50, μακρινές μόνο 2/6.
 const NEAR_M: f32 = 60.0;
+/// Ποινή ύψους: score -= SIZE_W * max(0, |ln(ύψος φωτογραφίας / ύψος αναφοράς)| - ln SIZE_T).
+/// Μετρήθηκε σε 80 φωτογραφίες ελέγχου (test.json + depthtest.json): με βάρος 0,02-0,1 top1 24/80 και top5 35/80
+/// όπως χωρίς ποινή (0,1: +2 / -1 θέσεις). Οι υποψήφιες που μοιάζουν έχουν και παρόμοιο μέγεθος και το σφάλμα
+/// x1,7 είναι μεγαλύτερο από τη διαφορά τους, άρα μένει 0: το ύψος μόνο εμφανίζεται (--size-w για δοκιμές).
+const SIZE_W: f32 = 0.0;
+const SIZE_T: f32 = 2.5;
+
+fn round_h(x: f32) -> f64 {
+    let x = x as f64;
+    if x < 10.0 { (x * 10.0).round() / 10.0 } else { x.round() }
+}
 const FAR_M: f32 = 150.0;
 
 /// Αντικείμενα-περιοχές: η συντεταγμένη τους δεν λέει πού στάθηκε η κάμερα.
@@ -1083,7 +1166,8 @@ fn cmd_depth(args: &Args) -> R<()> {
     let tp = t.elapsed();
     println!("{}x{}  εστιακή {} mm{}  φόρτωση {} ms, πρόβλεψη {} ms", d.w, d.h, d.f35, if d.f_exif { " (EXIF)" } else { " (εκτίμηση)" },
              tl.as_millis(), tp.as_millis());
-    println!("σκηνή (p95) {:?} m, ουρανός {:.0}%", d.scene(None).map(|x| x.round()), d.sky() * 100.0);
+    println!("σκηνή (p95) {:?} m, ύψος θέματος {:?} m, ουρανός {:.0}%", d.scene(None).map(|x| x.round()),
+             d.height(None).map(|x| (x * 10.0).round() / 10.0), d.sky() * 100.0);
     for fy in [0.25f32, 0.5, 0.75] {
         let row: Vec<String> = [0.15f32, 0.5, 0.85].iter().map(|&fx| format!("{:7.1}", d.at(fx, fy))).collect();
         println!("  {}", row.join(" "));
@@ -1100,6 +1184,39 @@ fn cmd_depth(args: &Args) -> R<()> {
             d.png().save(o)?;
         }
     }
+    Ok(())
+}
+
+/// Ύψος θέματος για κάθε εικόνα αναφοράς: <feat>/images.json + <raw>/*.jpg -> <feat>/sizes.json {hash: m}.
+/// --f35map: JSON {hash: εστιακή 35 mm} από τα EXIF του Commons (αλλιώς 26 mm).
+fn cmd_sizes(args: &Args) -> R<()> {
+    let (featd, raw) = (Path::new(&args.pos[1]), Path::new(&args.pos[2]));
+    let idx: Value = serde_json::from_slice(&fs::read(featd.join("images.json"))?)?;
+    let f35m: Value = match args.opt("--f35map") {
+        Some(p) => serde_json::from_slice(&fs::read(p)?)?,
+        None => json!({}),
+    };
+    let path = featd.join("sizes.json");
+    let mut out: serde_json::Map<String, Value> = fs::read(&path).ok()
+        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let model = load_depth(args)?;
+    let t = Instant::now();
+    let hs = idx["img"].as_array().ok_or("images.json")?;
+    for (i, h) in hs.iter().enumerate() {
+        let h = s(h);
+        if out.contains_key(h) {
+            continue;
+        }
+        let img = preprocess::decode(&raw.join(format!("{h}.jpg")))?;
+        let d = Depth::run(&model, &img, 384, f35m[h].as_f64().map(|x| x as f32))?;
+        out.insert(h.to_string(), json!(d.height(None).map(|x| (x * 10.0).round() / 10.0)));
+        if (i + 1) % 100 == 0 {
+            eprintln!("  {}/{}  {:.0} s", i + 1, hs.len(), t.elapsed().as_secs_f32());
+            fs::write(&path, serde_json::to_vec(&out)?)?;
+        }
+    }
+    fs::write(&path, serde_json::to_vec(&out)?)?;
+    eprintln!("ύψη: {} εικόνες σε {:.0} s", out.len(), t.elapsed().as_secs_f32());
     Ok(())
 }
 
@@ -1139,6 +1256,9 @@ fn html(r: &Value) -> String {
                       x["rank"], la, lo, x["score"], x["probability"].as_f64().unwrap_or(0.0) * 100.0);
         if x["distance"].is_object() {
             h += &format!("<small>📏 {} (εστιακή {})</small><br>", esc(s(&x["distance"]["text"])), s(&x["distance"]["focal"]));
+        }
+        if let (Some(q), Some(rf)) = (x["size"]["query_m"].as_f64(), x["size"]["ref_m"].as_f64()) {
+            h += &format!("<small>📐 ύψος θέματος ~{q} m, στις εικόνες του σημείου ~{rf} m</small><br>");
         }
         for p in x["places"].as_array().into_iter().flatten() {
             h += &format!("<small>{} / {} — <a href=\"https://www.wikidata.org/wiki/{}\">{}</a> {}</small><br>",
@@ -1207,6 +1327,7 @@ fn main() {
         Some("embed") if args.pos.len() >= 4 => cmd_embed(&args),
         Some("ocr") if args.pos.len() >= 3 => cmd_ocr(&args),
         Some("depth") if args.pos.len() >= 2 => cmd_depth(&args),
+        Some("sizes") if args.pos.len() >= 3 => cmd_sizes(&args),
         _ => Err("χρήση: attica-geo query <φωτο> [--out DIR] [--top 5] [--no-mirage] | info | extract <DIR> [ids] [--png] | embed <manifest> <raw> <feat> | ocr <feat> <raw>".into()),
     };
     if let Err(e) = r {
